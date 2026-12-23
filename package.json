@@ -1,0 +1,17 @@
+{
+  "name": "atcdn",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev -c wrangler.toml",
+    "deploy": "wrangler deploy -c wrangler.toml",
+    "migrate": "wrangler d1 migrations apply DB --remote -c wrangler.toml",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261127.1",
+    "typescript": "^5.0.0",
+    "wrangler": "^4.168.0"
+  }
+}
