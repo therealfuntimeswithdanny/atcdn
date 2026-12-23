@@ -35,7 +35,7 @@ crons = ["17 4 * * *"]
 [vars]
 # Uncomment to set these here instead of in the dashboard. With keep_vars,
 # anything left out keeps its dashboard value.
-# IMGPROXY_URL = "https://imgproxy.example.com"
+IMGPROXY_URL = "https://imgproxyv2.coffeencode.cc"
 # IMGPROXY_AVIF = "false"
 # WATERMARK_ENABLED = "false"
 # PROXY_ALLOWED_HOSTS = ""
