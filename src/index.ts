@@ -3,7 +3,7 @@
 // The homepage is public/index.html, served by Workers static assets before
 // this code runs; everything else lands here.
 import { handleBlob, parseRoute } from './blob.ts';
-import { DID_TTL_MS, OPTION_DOCS, PRESETS, SERVICE_NAME } from './config.ts';
+import { DID_STALE_MS, OPTION_DOCS, PRESETS, SERVICE_NAME } from './config.ts';
 import { health, json } from './health.ts';
 import { handleProxy } from './proxy.ts';
 import { clearMemo } from './resolve.ts';
@@ -66,7 +66,7 @@ export default {
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
     if (!d1Enabled(env) || !env.DB) return;
     await env.DB.batch([
-      env.DB.prepare('DELETE FROM did_cache WHERE cached_at < ?').bind(Date.now() - DID_TTL_MS),
+      env.DB.prepare('DELETE FROM did_cache WHERE cached_at < ?').bind(Date.now() - DID_STALE_MS),
       env.DB.prepare(
         `INSERT INTO meta (key, value) VALUES ('last_cache_clear', ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value`,

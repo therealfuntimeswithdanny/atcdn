@@ -195,10 +195,12 @@ Resizes any public image through imgproxy.
    the DID and CID are validated (`did:plc:`/`did:web:` shapes, CID 10–128 chars).
 2. **Edge cache lookup** — the Cloudflare `caches.default` store is checked first
    (cache keys are versioned by `imgproxy-v5` and output format). Cached entries
-   older than 24h are served while a refresh runs in the background.
+   older than 24h are served while a refresh runs in the background;
+   immutable `/blob/` entries are not re-fetched.
 3. **DID → PDS resolution** — three tiers:
    - In-memory memo (5m TTL, max 5000 entries)
-   - D1 `did_cache` table (24h TTL)
+   - D1 `did_cache` table (24h TTL; an expired row up to 7 days old is used
+     at once and refreshed in the background)
    - PLC lookup: the mirror `plc.coffeencode.cc` is asked first; if it does
      not know the DID (a brand-new account), `plc.directory` is asked.
      `did:web:` DIDs resolve via their `did.json` instead (up to 3 validated
@@ -210,8 +212,10 @@ Resizes any public image through imgproxy.
    preferring `plc.directory` (a mirror can lag behind a migration); if the PDS
    changed, the same CID is retried there.
 4. **Origin fetch** — `GET {pds}/xrpc/com.atproto.sync.getBlob?did=…&cid=…`
-   with a 10s timeout. Up to 3 redirects (e.g. to object storage) are followed,
-   each checked like a PDS host. For stale avatar/banner CIDs (`/img/avatar*`,
+   with a 10s timeout to the
+   response headers (the body may take longer). Up to 3 redirects (e.g. to object storage) are followed,
+   each checked like a PDS host (the DNS lookup is skipped for R2,
+   `*.r2.cloudflarestorage.com`, and the PLC directories). For stale avatar/banner CIDs (`/img/avatar*`,
    `/img/banner*`, or `/blob/` with an `avatar_*`/`banner_*` preset), the
    current profile record's CID is retried once; such a substituted image is
    cached for an hour instead of as immutable. If the PDS answers 403 (for
@@ -231,11 +235,11 @@ Resizes any public image through imgproxy.
 |---|---|---|
 | `caches.default` | Final responses (incl. brief 404s) | up to 1yr / 24h refresh |
 | Memory map | DID → PDS | 5m, max 5000 |
-| D1 `did_cache` | DID → PDS | 24h |
+| D1 `did_cache` | DID → PDS | 24h, served stale up to 7d |
 | `cf` fetch cache | PLC directory responses | 60s (bypassed for migration refresh) |
 | `cf` fetch cache | imgproxy responses | 7d (successes only) |
 
-A scheduled (cron) handler prunes expired `did_cache` rows and records
+A scheduled (cron) handler prunes `did_cache` rows older than 7 days and records
 `last_cache_clear` in the `meta` table.
 
 ## Error responses

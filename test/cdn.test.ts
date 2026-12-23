@@ -19,9 +19,12 @@ const routes: Array<[(url: string) => boolean, Handler]> = [];
 const on = (pred: (url: string) => boolean, fn: Handler) => { routes.push([pred, fn]); };
 const first = (pred: (url: string) => boolean, fn: Handler) => { routes.unshift([pred, fn]); };
 
+const dnsLookups: string[] = [];
+
 globalThis.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
   const url = String(input);
   if (url.startsWith('https://cloudflare-dns.com/')) {
+    dnsLookups.push(new URL(url).searchParams.get('name') ?? '');
     const v6 = url.includes('type=AAAA');
     // Hosts named "private-…" resolve to an internal address.
     if (url.includes('name=private-')) return Response.json({ Answer: [{ type: v6 ? 28 : 1, data: v6 ? 'fd00::1' : '10.0.0.1' }] });
@@ -283,4 +286,84 @@ test('the homepage is a static asset that the worker does not shadow', async () 
   assert.match(html, /href="\/blob\/\$\{encodedDid\}/, 'in-page template literals survive extraction');
   const toml = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
   assert.match(toml, /\[assets\]\s*\ndirectory = "\.\/public"/);
+});
+
+test('R2 and the PLC directories skip the DNS lookup; lookalike hosts do not', async () => {
+  const d = did('s');
+  const hops = [
+    'private-bucket.r2.cloudflarestorage.com',
+    'private-r2.cloudflarestorage.com.example.net',
+    'private-evilr2.cloudflarestorage.com',
+  ];
+  on(isPlc(d), () => plcDoc('https://r2pds.example.com'));
+  on((u) => u.startsWith('https://r2pds.example.com/'), (u) =>
+    new Response(null, { status: 307, headers: { Location: `https://${hops[Number(new URL(u).searchParams.get('cid')!.slice(-1))]}/x` } }));
+  on((u) => u.endsWith('/x'), jpeg);
+  dnsLookups.length = 0;
+  assert.equal((await get(`/blob/${d}/${CID}0`)).status, 200);
+  assert.equal((await get(`/blob/${d}/${CID}1`)).status, 502);
+  assert.equal((await get(`/blob/${d}/${CID}2`)).status, 502);
+  assert.ok(!dnsLookups.includes(hops[0]));
+  assert.ok(!dnsLookups.some((h) => h.startsWith('plc.')));
+});
+
+const DAY = 86_400_000;
+
+async function withD1(pds: string, age: number, run: () => Promise<void>): Promise<unknown[]> {
+  const written: unknown[] = [];
+  (env as any).DB = {
+    prepare: (sql: string) => ({
+      bind: (...args: unknown[]) => ({
+        first: async () => ({ pds_url: pds, cached_at: Date.now() - age }),
+        run: async () => { if (sql.startsWith('INSERT')) written.push(args[1]); },
+      }),
+    }),
+  };
+  try { await run(); } finally { delete (env as any).DB; }
+  return written;
+}
+
+test('an expired D1 row is served at once and refreshed in the background', async () => {
+  const d = did('t');
+  on(isPlc(d), () => plcDoc('https://moved.example.com'));
+  on((u) => u.startsWith('https://kept.example.com/'), jpeg);
+  // moved.example.com has no route: only the stale row can serve this.
+  const written = await withD1('https://kept.example.com', 2 * DAY, async () => {
+    assert.equal((await get(`/blob/${d}/${CID}`)).status, 200);
+  });
+  assert.deepEqual(written, ['https://moved.example.com']);
+});
+
+test('a D1 row past the stale window is looked up before serving', async () => {
+  const d = did('u');
+  let old = 0;
+  on(isPlc(d), () => plcDoc('https://current.example.com'));
+  on((u) => u.startsWith('https://ancient.example.com/'), () => { old++; return jpeg(); });
+  on((u) => u.startsWith('https://current.example.com/'), jpeg);
+  await withD1('https://ancient.example.com', 8 * DAY, async () => {
+    assert.equal((await get(`/blob/${d}/${CID}`)).status, 200);
+  });
+  assert.equal(old, 0);
+});
+
+test('a slow blob body outlives the PDS timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const d = did('v');
+  let signal: AbortSignal | undefined;
+  on(isPlc(d), () => plcDoc('https://slow.example.com'));
+  on((u) => u.startsWith('https://slow.example.com/'), (_u, init) => { signal = init.signal ?? undefined; return jpeg(); });
+  assert.equal((await get(`/blob/${d}/${CID}`)).status, 200);
+  t.mock.timers.tick(60_000);
+  assert.equal(signal?.aborted, false);
+});
+
+test('an old immutable /blob/ entry is not downloaded again', async (t) => {
+  const d = did('w');
+  let hits = 0;
+  on(isPlc(d), () => plcDoc('https://once.example.com'));
+  on((u) => u.startsWith('https://once.example.com/'), () => { hits++; return jpeg(); });
+  await get(`/blob/${d}/${CID}`);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 2 * DAY });
+  await get(`/blob/${d}/${CID}`);
+  assert.equal(hits, 1);
 });

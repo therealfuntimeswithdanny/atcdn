@@ -1,7 +1,9 @@
 // Outbound fetch safety: every host this worker fetches from is named by
 // someone else (a DID document, a redirect, a /imgproxy/ caller), so it is
 // checked by syntax here and by its DNS answers before each request.
-import { MAX_REDIRECTS, PDS_TIMEOUT_MS, USER_AGENT } from './config.ts';
+import {
+  AUTHORITATIVE_PLC, MAX_REDIRECTS, PDS_TIMEOUT_MS, PLC_DIRECTORIES, USER_AGENT,
+} from './config.ts';
 import type { Env } from './types.ts';
 
 export function hostAllowed(env: Env, hostname: string): boolean {
@@ -118,6 +120,14 @@ export function safeRedirectTarget(location: string, base: string): string | nul
   }
 }
 
+// Hosts whose DNS only their operator controls, so the lookup would just add
+// latency: the configured PLC directories, and R2's S3 endpoint, where
+// Bluesky's PDSes redirect getBlob. Exact names and a dot-led suffix only.
+const PLC_HOSTS = new Set([AUTHORITATIVE_PLC, ...PLC_DIRECTORIES].map((u) => new URL(u).hostname));
+function dnsTrusted(hostname: string): boolean {
+  return PLC_HOSTS.has(hostname) || hostname.endsWith('.r2.cloudflarestorage.com');
+}
+
 // fetch() that checks every hop's DNS answers and, when asked, follows a few
 // redirects itself. Some PDS implementations (Bluesky's included) answer
 // getBlob with a redirect to object storage, and some did:web hosts redirect
@@ -133,7 +143,7 @@ export async function safeFetch(
     const hostname = new URL(current).hostname.replace(/\.$/, '').toLowerCase();
     // Syntax checks cannot see DNS answers; an attacker-controlled DID
     // document or redirect can name a hostname resolving to a private address.
-    if (await resolvesToPrivateIp(hostname)) throw new UnsafeHostError(`Private-resolving host: ${hostname}`);
+    if (!dnsTrusted(hostname) && await resolvesToPrivateIp(hostname)) throw new UnsafeHostError(`Private-resolving host: ${hostname}`);
     const res = await fetch(current, { ...init, redirect: 'manual' });
     const location = res.headers.get('Location');
     if (!followRedirects || res.status < 300 || res.status >= 400 || !location) return res;
@@ -144,9 +154,22 @@ export async function safeFetch(
   }
 }
 
-export function pdsFetch(url: string): Promise<Response> {
-  return safeFetch(url, {
-    headers: { 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(PDS_TIMEOUT_MS),
-  }, { followRedirects: true });
+// PDS_TIMEOUT_MS covers DNS checks, redirects and the response headers, and
+// by default the body too. With streamBody it stops at the headers: aborting
+// cuts off the body, which would truncate a large blob still downloading.
+export async function pdsFetch(url: string, { streamBody = false } = {}): Promise<Response> {
+  const get = (signal: AbortSignal) =>
+    safeFetch(url, { headers: { 'User-Agent': USER_AGENT }, signal }, { followRedirects: true });
+  if (!streamBody) return get(AbortSignal.timeout(PDS_TIMEOUT_MS));
+
+  const abort = new AbortController();
+  const timer = setTimeout(
+    () => abort.abort(new DOMException('PDS timed out', 'TimeoutError')),
+    PDS_TIMEOUT_MS,
+  );
+  try {
+    return await get(abort.signal);
+  } finally {
+    clearTimeout(timer);
+  }
 }

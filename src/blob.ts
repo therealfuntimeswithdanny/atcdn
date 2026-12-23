@@ -46,7 +46,7 @@ async function fetchSource(env: Env, blobUrl: string, route: Route, bridgeUrl: s
   // Each attempt (first PDS, refreshed PDS, current avatar CID) starts clean,
   // so an earlier attempt's fallback cannot mark a later resized hit degraded.
   route.fellBack = false;
-  if (!route.opt) return pdsFetch(blobUrl);
+  if (!route.opt) return pdsFetch(blobUrl, { streamBody: true });
 
   let proxied: Response | null = null;
   try {
@@ -56,7 +56,7 @@ async function fetchSource(env: Env, blobUrl: string, route: Route, bridgeUrl: s
   } catch {}
 
   // Errors from the PDS itself propagate (fetchBlob may retry elsewhere).
-  const direct = await pdsFetch(blobUrl);
+  const direct = await pdsFetch(blobUrl, { streamBody: true });
   if (!direct.ok) return direct; // really missing or blocked by the PDS edge
 
   if (bridgeUrl && (proxied?.status === 404 || proxied?.status === 403)) {
@@ -236,7 +236,10 @@ export async function handleBlob(
   const cached = await cache.match(cacheKey);
   if (cached) {
     const age = Date.now() - Date.parse(cached.headers.get('X-Cached-At') || '0');
-    if (cached.status === 200 && !(age < DID_TTL_MS)) {
+    // An immutable entry names its bytes by CID: downloading them again from
+    // the PDS could only return the same thing.
+    const immutable = cached.headers.get('Cache-Control')?.includes('immutable');
+    if (cached.status === 200 && !immutable && !(age < DID_TTL_MS)) {
       scheduleRefresh(env, ctx, route, cache, cacheKey, d1);
     }
     return cached;

@@ -12,6 +12,9 @@ export const PLC_DIRECTORIES = ['https://plc.coffeencode.cc'];
 export const AUTHORITATIVE_PLC = 'https://plc.directory';
 
 export const DID_TTL_MS = 86_400_000; // 24 hours
+// An expired D1 row is still served for this long while it is looked up again
+// in the background, so a visitor does not wait on PLC for a known account.
+export const DID_STALE_MS = 7 * DID_TTL_MS;
 export const NEGATIVE_TTL_S = 60; // remember missing blobs briefly
 export const IMG_CACHE_VERSION = 'imgproxy-v5';
 export const PDS_TIMEOUT_MS = 10_000;

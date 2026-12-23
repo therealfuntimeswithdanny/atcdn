@@ -1,6 +1,6 @@
 // DID → PDS resolution: memory → D1 → PLC directories (or did:web).
 import {
-  AUTHORITATIVE_PLC, DID_TTL_MS, MEMO_MAX, MEMO_TTL_MS, PLC_DIRECTORIES, PLC_TIMEOUT_MS,
+  AUTHORITATIVE_PLC, DID_STALE_MS, DID_TTL_MS, MEMO_MAX, MEMO_TTL_MS, PLC_DIRECTORIES, PLC_TIMEOUT_MS,
 } from './config.ts';
 import { isBlockedHost, safeFetch, safePdsEndpoint } from './net.ts';
 import type { Env } from './types.ts';
@@ -111,7 +111,7 @@ export async function resolvePds(
   }
 }
 
-async function lookupPds(env: Env, ctx: ExecutionContext, did: string, d1: boolean, refresh: boolean): Promise<string | null> {
+async function lookupPds(env: Env, ctx: ExecutionContext, did: string, d1: boolean, refresh: boolean, skipD1 = refresh): Promise<string | null> {
   const remember = (pds: string) => {
     if (memo.size >= MEMO_MAX) {
       // Evict expired entries first, then only the oldest live entry. Clearing
@@ -129,12 +129,20 @@ async function lookupPds(env: Env, ctx: ExecutionContext, did: string, d1: boole
     return pds;
   };
 
-  if (d1 && env.DB && !refresh) {
+  if (d1 && env.DB && !skipD1) {
     try {
       const row = await env.DB.prepare('SELECT pds_url, cached_at FROM did_cache WHERE did = ?')
         .bind(did).first<{ pds_url: string; cached_at: number }>();
       const cachedPds = row ? safePdsEndpoint(row.pds_url) : null;
-      if (row && cachedPds && Date.now() - row.cached_at < DID_TTL_MS) return remember(cachedPds);
+      const age = row ? Date.now() - row.cached_at : Infinity;
+      if (cachedPds && age < DID_STALE_MS) {
+        // Expired but recent: answer now, look it up again afterwards. If the
+        // account has moved, the blob miss forces a refresh anyway.
+        if (age >= DID_TTL_MS) {
+          ctx.waitUntil(lookupPds(env, ctx, did, d1, false, true).then(() => {}, () => {}));
+        }
+        return remember(cachedPds);
+      }
     } catch {
       // The persistent cache is an optimization. PLC/did:web resolution keeps
       // the CDN available if D1 is unavailable or its schema is misconfigured.
